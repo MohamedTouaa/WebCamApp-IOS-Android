@@ -4,8 +4,7 @@ ONE-TIME SETUP
 1. Install "Apple Devices" from the Microsoft Store (or iTunes). It is the iPhone USB driver.
 2. Install OBS Studio from https://obsproject.com
    (only its "OBS Virtual Camera" is used; you never need to open OBS).
-3. Install Python from https://www.python.org/downloads/
-   (tick "Add python.exe to PATH" in the installer).
+3. Python: nothing to do. "Start Phone Webcam.bat" installs it automatically if it is missing.
 4. Install PhoneWebcam.ipa on the iPhone with iLoader. Then on the iPhone:
    - Settings > Privacy & Security > Developer Mode: turn on, restart the phone.
    - Settings > General > VPN & Device Management: trust your Apple ID.
@@ -14,7 +13,7 @@ ONE-TIME SETUP
 EVERY TIME
 1. Plug the iPhone into the PC with the cable (tap "Trust" if it asks) and open Phone Webcam.
    Allow camera access the first time.
-2. On the PC, double-click "Start Phone Webcam.bat". The first run takes a minute to install things.
+2. On the PC, double-click "Start Phone Webcam.bat". The first run takes a few minutes to install things.
    It says "Streaming iPhone ..." when it works. Keep that window open.
 3. In Discord: User Settings > Voice & Video > Camera > "OBS Virtual Camera".
    (Restart Discord if it is not in the list.)
