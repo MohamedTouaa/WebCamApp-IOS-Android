@@ -19,7 +19,7 @@ phone camera → hardware H.264 → USB (adb) → receiver.py → OBS Virtual Ca
 **PC** (Windows)
 1. [OBS Studio](https://obsproject.com). Only its virtual-camera driver is used; OBS doesn't need to be running.
 2. `winget install Google.PlatformTools` (installs `adb`)
-3. `pip install av pyvirtualcam`
+3. `pip install av pyvirtualcam zeroconf` (zeroconf is only for Wi-Fi mode)
 4. Optional: start the receiver hidden at every login, so you never run it by hand. Run this in PowerShell from this folder:
    ```powershell
    $s = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Startup'))\Phone Webcam.lnk")
@@ -35,6 +35,19 @@ phone camera → hardware H.264 → USB (adb) → receiver.py → OBS Virtual Ca
 
 All controls are in the phone app. Camera, resolution, FPS, and quality restart the stream for a moment.
 Zoom, exposure, focus, and flashlight apply instantly. **Dim screen** turns the display almost off while it keeps streaming.
+
+## Wireless
+
+Turn on **Wi-Fi (no cable needed)** in the phone app. The phone and PC must be on the same network.
+`receiver.py` finds the phone by itself over mDNS. The first time, it asks for the 6-digit code shown in the app,
+then remembers it in `wifi-codes.json`. Without the code, nobody else on the network can view the camera.
+- When Windows asks whether Python may use the network, allow it on private networks.
+  Discovery won't work if that's blocked.
+- If the phone isn't found (for example, a guest network that isolates devices), pass its IP address, which the
+  app shows: `python receiver.py 192.168.1.23`.
+- USB still works with Wi-Fi mode on and takes priority while the cable is plugged in.
+- Wi-Fi adds a little delay, and busy networks can stutter. Medium quality is the safer choice there.
+  Keep a charger plugged in.
 
 ## iPhone
 

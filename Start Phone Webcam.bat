@@ -21,10 +21,10 @@ if not defined PY (
 )
 echo Using Python: %PY%
 
-%PY% -c "import av, pyvirtualcam" >nul 2>nul
+%PY% -c "import av, pyvirtualcam, zeroconf" >nul 2>nul
 if errorlevel 1 (
-    echo First run: installing the video decoder and virtual camera packages...
-    %PY% -m pip install --user --disable-pip-version-check av pyvirtualcam
+    echo First run: installing the video decoder, virtual camera and Wi-Fi packages...
+    %PY% -m pip install --user --disable-pip-version-check av pyvirtualcam zeroconf
     if errorlevel 1 (
         echo Install failed: see the error above.
         pause

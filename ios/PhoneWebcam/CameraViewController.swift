@@ -49,6 +49,7 @@ final class CameraViewController: UIViewController, AVCaptureVideoDataOutputSamp
     private let exposure = UISlider()
     private let focus = UISlider()
     private let torch = UISwitch()
+    private let wifiSwitch = UISwitch()
     private let overlay = UILabel()
     private var savedBrightness: CGFloat = 0.5
 
@@ -75,7 +76,7 @@ final class CameraViewController: UIViewController, AVCaptureVideoDataOutputSamp
 
         server.onConnect = { [weak self] in self?.q.async { self?.encoder?.requestKeyFrame() } }
         server.onChange = { [weak self] in DispatchQueue.main.async { self?.status() } }
-        server.start()
+        server.start(wifi: wifiSwitch.isOn)
 
         AVCaptureDevice.requestAccess(for: .video) { _ in DispatchQueue.main.async { self.restart() } }
         status()
@@ -223,8 +224,10 @@ final class CameraViewController: UIViewController, AVCaptureVideoDataOutputSamp
     // MARK: UI
 
     private func status() {
-        statusLabel.text = (streamInfo ?? "Starting camera…") + "\n"
-            + (server.connected ? "● PC connected" : "Plug in USB and run receiver.py on the PC")
+        let link = server.connection.map { "● PC connected by \($0)" }
+            ?? (server.wifi ? "Run receiver.py on the PC (USB or Wi-Fi)" : "Plug in USB and run receiver.py on the PC")
+        let net = server.wifi ? "\nWi-Fi: \(Server.wifiAddress() ?? "not connected") · code \(server.code)" : ""
+        statusLabel.text = (streamInfo ?? "Starting camera…") + "\n" + link + net
     }
 
     private func updateCameraMenu() {
@@ -242,6 +245,12 @@ final class CameraViewController: UIViewController, AVCaptureVideoDataOutputSamp
     }
 
     @objc private func settingChanged() { restart() }
+
+    @objc private func wifiChanged() {
+        UserDefaults.standard.set(wifiSwitch.isOn, forKey: "wifi")
+        server.setWifi(wifiSwitch.isOn)
+        status()
+    }
 
     @objc private func dim() {
         savedBrightness = UIScreen.main.brightness
@@ -275,6 +284,10 @@ final class CameraViewController: UIViewController, AVCaptureVideoDataOutputSamp
             slider.addTarget(self, action: #selector(applyControls), for: .valueChanged)
         }
         torch.addTarget(self, action: #selector(applyControls), for: .valueChanged)
+        wifiSwitch.isOn = UserDefaults.standard.bool(forKey: "wifi")
+        wifiSwitch.addTarget(self, action: #selector(wifiChanged), for: .valueChanged)
+        let wifiRow = UIStackView(arrangedSubviews: [caption("Wi-Fi (no cable needed)"), wifiSwitch])
+        wifiRow.distribution = .equalSpacing
 
         let dimButton = UIButton(type: .system)
         dimButton.setTitle("Dim screen (saves battery)", for: .normal)
@@ -291,7 +304,7 @@ final class CameraViewController: UIViewController, AVCaptureVideoDataOutputSamp
             caption("Zoom"), zoom,
             caption("Exposure"), exposure,
             caption("Focus (far left = auto, then near → far)"), focus,
-            torchRow, dimButton,
+            wifiRow, torchRow, dimButton,
         ])
         panel.axis = .vertical
         panel.spacing = 6

@@ -6,3 +6,4 @@ __pycache__/
 *.apk
 ios/build/
 ios/*.xcodeproj/
+wifi-codes.json

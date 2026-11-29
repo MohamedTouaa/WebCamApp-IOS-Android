@@ -1,6 +1,11 @@
-"""PC side of Phone Webcam: pulls the phone's H.264 stream over USB and feeds it to the OBS Virtual
-Camera, which Discord / Zoom / Teams / etc. can select as a webcam.
-Android goes through adb; iPhone goes through Apple's usbmuxd (installed with Apple Devices / iTunes)."""
+"""PC side of Phone Webcam: pulls the phone's H.264 stream and feeds it to the OBS Virtual Camera,
+which Discord / Zoom / Teams / etc. can select as a webcam.
+USB: Android goes through adb; iPhone goes through Apple's usbmuxd (installed with Apple Devices / iTunes).
+Wi-Fi: phones with Wi-Fi mode on are found over mDNS (pip install zeroconf), or pass their IP addresses:
+    python receiver.py 192.168.1.23
+"""
+import functools
+import json
 import os
 import plistlib
 import shutil
@@ -16,6 +21,8 @@ PORT = 27183  # must match MainActivity.kt and Server.swift
 # Apple's USB multiplexer: a TCP port on Windows, a unix socket on macOS / Linux.
 USBMUX = ("127.0.0.1", 27015) if sys.platform == "win32" else "/var/run/usbmuxd"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # under pythonw, adb would flash a console every second
+SERVICE = "_phonewebcam._tcp.local."  # mDNS service the apps advertise in Wi-Fi mode
+CODES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wifi-codes.json")  # phone name -> code
 
 
 def find_adb():
@@ -92,6 +99,77 @@ def iphone_connect(_adb=None):
     return None, "plugged in; open the Phone Webcam app (and tap Trust on the iPhone)"
 
 
+class WifiPhones:
+    """Phones with Wi-Fi mode on: found over mDNS, plus any IP addresses given on the command line."""
+
+    def __init__(self, manual=()):
+        self.found = {ip: (ip, PORT) for ip in manual}
+        self.error = None
+        try:
+            from zeroconf import ServiceBrowser, Zeroconf
+        except ImportError:
+            self.error = "pip install zeroconf to find phones by itself (or pass the phone's IP address)"
+            return
+        self.zeroconf = Zeroconf()
+        self.browser = ServiceBrowser(self.zeroconf, SERVICE, handlers=[self._changed])
+
+    def _changed(self, zeroconf, service_type, name, state_change):
+        from zeroconf import IPVersion, ServiceStateChange
+        if state_change is ServiceStateChange.Removed:
+            self.found.pop(name, None)
+            return
+        info = zeroconf.get_service_info(service_type, name, timeout=3000)
+        addresses = info.parsed_addresses(IPVersion.V4Only) if info else []
+        if addresses:
+            self.found[name] = (addresses[0], info.port)
+
+    def phones(self):
+        return list(self.found.items())  # snapshot: the browser thread updates it
+
+
+def load_codes():
+    try:
+        with open(CODES) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_codes(codes):
+    with open(CODES, "w") as f:
+        json.dump(codes, f, indent=1)
+
+
+def wifi_connect(key, address):
+    """Logs in with the phone's 6-digit code (asked once, then remembered). Returns (socket, None) or (None, why not)."""
+    label = key.removesuffix("." + SERVICE)
+    codes = load_codes()
+    code = codes.get(key)
+    if code is None:
+        if not (sys.stdin and sys.stdin.isatty()):
+            return None, f"{label} found; run receiver.py in a console once to type its code"
+        code = input(f"\nFound {label} on Wi-Fi. Type the 6-digit code shown in the phone app: ").strip()
+    try:
+        s = socket.create_connection(address, timeout=5)
+    except OSError as e:
+        return None, f"{label}: {e.strerror or e}"
+    try:
+        s.sendall(code.encode("ascii", "replace")[:6].ljust(6, b" "))
+        answer = recv_exact(s, 1)
+    except OSError as e:
+        s.close()
+        return None, f"{label}: {e}"
+    if answer != b"\x01":
+        s.close()
+        codes.pop(key, None)
+        save_codes(codes)
+        return None, f"{label}: wrong code, it will ask again"
+    codes[key] = code
+    save_codes(codes)
+    s.settimeout(5)  # a phone that drops off Wi-Fi ends the stream instead of hanging it
+    return s, None
+
+
 def frames(stream):
     """Decode the phone's packets ([4-byte big-endian length][H.264 Annex-B]) into video frames."""
     codec = av.CodecContext.create("h264", "r")
@@ -108,11 +186,17 @@ def main():
     import pyvirtualcam  # imported here so test_receiver.py runs without OBS
 
     adb = find_adb()
+    wifi = WifiPhones(sys.argv[1:])
     cam, last = None, None
     while True:
         waiting = []
-        for name, connect in (("Android", android_connect), ("iPhone", iphone_connect)):
-            s, why = connect(adb)
+        # USB first: when the cable is in, it's the faster and steadier link.
+        sources = [("Android", functools.partial(android_connect, adb)), ("iPhone", iphone_connect)]
+        sources += [("Wi-Fi", functools.partial(wifi_connect, key, address)) for key, address in wifi.phones()]
+        if not wifi.phones():
+            waiting.append("Wi-Fi: " + (wifi.error or "no phone found (turn on Wi-Fi in the phone app)"))
+        for name, connect in sources:
+            s, why = connect()
             if s is None:
                 waiting.append(f"{name}: {why}")
                 continue
@@ -138,7 +222,8 @@ def main():
                 pass
             if not got:
                 # adb accepts the forward even when the app is closed, then drops the connection.
-                waiting.append(f"{name}: plugged in; open the Phone Webcam app")
+                waiting.append(f"{name}: " + ("connected, but no video came (is the app open?)" if name == "Wi-Fi"
+                                              else "plugged in; open the Phone Webcam app"))
         msg = "Waiting for a phone.  " + "  |  ".join(waiting)
         if msg != last:
             print(msg)

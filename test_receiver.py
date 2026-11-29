@@ -1,10 +1,13 @@
 """Self-check for receiver.frames(): packets framed like the phone sends them, including a
 mid-stream resolution change, must decode to every frame at the right size with no lag."""
 import io
+import os
 import plistlib
 import socket
 import struct
+import tempfile
 import threading
+import time
 
 import av
 import numpy as np
@@ -61,3 +64,48 @@ with socket.create_server(("127.0.0.1", 0)) as server:
     with s:
         assert len(list(frames(s.makefile("rb")))) == 3
 print("ok: iPhone usbmux tunnel")
+
+
+def fake_wifi_phone(server, code, stream, logins):
+    """Like the apps in Wi-Fi mode: read 6 bytes, answer 1 / 0, then stream if the code was right."""
+    for _ in range(logins):
+        conn = server.accept()[0]
+        with conn:
+            ok = receiver.recv_exact(conn, 6) == code
+            conn.sendall(b"\x01" if ok else b"\x00")
+            if ok:
+                conn.sendall(stream)
+
+
+tmp = tempfile.mkdtemp()
+receiver.CODES = os.path.join(tmp, "codes.json")
+with socket.create_server(("127.0.0.1", 0)) as server:
+    address = server.getsockname()
+    threading.Thread(target=fake_wifi_phone, args=(server, b"123456", phone_stream(320, 240, 3), 3), daemon=True).start()
+    receiver.save_codes({"phone": "999999"})  # a stale code: refused and forgotten
+    s, why = receiver.wifi_connect("phone", address)
+    assert s is None and "wrong code" in why and receiver.load_codes() == {}, why
+    receiver.save_codes({"phone": "123456"})
+    s, why = receiver.wifi_connect("phone", address)
+    assert s, why
+    with s:
+        assert len(list(frames(s.makefile("rb")))) == 3
+    s, why = receiver.wifi_connect("phone", address)  # remembered code still works
+    assert s, why
+    s.close()
+print("ok: Wi-Fi code login")
+
+from zeroconf import ServiceInfo, Zeroconf  # noqa: E402
+
+name = "Phone Webcam (test)." + receiver.SERVICE
+zc = Zeroconf(interfaces=["127.0.0.1"])
+zc.register_service(ServiceInfo(receiver.SERVICE, name, port=receiver.PORT, addresses=[socket.inet_aton("127.0.0.1")]))
+phones = receiver.WifiPhones()
+for _ in range(50):
+    if phones.phones():
+        break
+    time.sleep(0.1)
+assert phones.phones() == [(name, ("127.0.0.1", receiver.PORT))], phones.phones()
+zc.close()
+phones.zeroconf.close()
+print("ok: Wi-Fi discovery (mDNS)")

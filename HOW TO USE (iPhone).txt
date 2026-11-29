@@ -18,6 +18,14 @@ EVERY TIME
 3. In Discord: User Settings > Voice & Video > Camera > "OBS Virtual Camera".
    (Restart Discord if it is not in the list.)
 
+WIRELESS (no cable)
+1. In the phone app, turn on "Wi-Fi (no cable needed)". The phone and the PC must be on the same Wi-Fi.
+   Allow "find devices on your local network" if the iPhone asks.
+2. Double-click "Start Phone Webcam.bat". The first time, it asks for the 6-digit code shown
+   in the phone app; type it and press Enter. It remembers it after that.
+   If Windows asks whether Python may use the network, click Allow (private networks).
+3. Plug in a charger: streaming uses the battery quickly. Medium quality is smoother on busy Wi-Fi.
+
 All camera controls (camera, zoom, focus, flashlight, quality) are in the phone app.
 "Dim screen" turns the phone screen almost off while it keeps streaming.
 

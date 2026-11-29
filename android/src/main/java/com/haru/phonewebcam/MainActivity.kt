@@ -13,6 +13,8 @@ import android.hardware.camera2.CaptureRequest
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -31,12 +33,16 @@ import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
+import java.io.DataInputStream
 import java.io.IOException
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
+import java.security.SecureRandom
 import kotlin.concurrent.thread
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -49,6 +55,11 @@ private const val TAG = "PhoneWebcam"
  * Camera -> hardware H.264 encoder -> localhost socket. The PC reaches that socket through
  * `adb forward` over the USB cable, so nothing touches Wi-Fi or the internet. Packets are
  * [4-byte big-endian length][Annex-B H.264], keyframes carry SPS/PPS so a decoder can join anytime.
+ *
+ * Wi-Fi mode (off by default) also listens on the local network and advertises itself over mDNS
+ * (_phonewebcam._tcp) so receiver.py finds it. Network clients must first send the 6-digit code
+ * shown in the app; the phone answers one byte, 1 = accepted, 0 = wrong code. USB clients arrive
+ * from loopback and skip that handshake.
  */
 class MainActivity : Activity() {
     private val manager by lazy { getSystemService(CAMERA_SERVICE) as CameraManager }
@@ -62,6 +73,7 @@ class MainActivity : Activity() {
     private lateinit var exposure: SeekBar
     private lateinit var focus: SeekBar
     private lateinit var torch: Switch
+    private lateinit var wifiSwitch: Switch
     private lateinit var overlay: View
     private var cameraIds = listOf<String>()
 
@@ -83,6 +95,15 @@ class MainActivity : Activity() {
     @Volatile private var server: ServerSocket? = null
     @Volatile private var client: Socket? = null
     @Volatile private var needKey = true
+    @Volatile private var wifi = false
+    @Volatile private var destroyed = false
+    private val authLock = Any() // serializes network logins so guessing the code is slow
+    private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
+    private val code by lazy {
+        prefs.getString("code", null) ?: "%06d".format(SecureRandom().nextInt(1_000_000))
+            .also { prefs.edit().putString("code", it).apply() }
+    }
+    private var nsdListener: NsdManager.RegistrationListener? = null
     private var config = ByteArray(0) // SPS/PPS, encoder thread only
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -98,6 +119,7 @@ class MainActivity : Activity() {
         exposure = findViewById(R.id.exposure)
         focus = findViewById(R.id.focus)
         torch = findViewById(R.id.torch)
+        wifiSwitch = findViewById(R.id.wifi)
         overlay = findViewById(R.id.overlay)
 
         cameraIds = manager.cameraIdList.filter { id ->
@@ -110,6 +132,10 @@ class MainActivity : Activity() {
         qualitySpin.setup(listOf("Low", "Medium", "High"), 2)
         for (bar in listOf(zoom, exposure, focus)) bar.onChange()
         torch.setOnCheckedChangeListener { _, _ -> applyControls() }
+        wifi = prefs.getBoolean("wifi", false)
+        wifiSwitch.isChecked = wifi
+        wifiSwitch.setOnCheckedChangeListener { _, on -> setWifi(on) }
+        advertise()
         findViewById<View>(R.id.dim).setOnClickListener { setDim(true) }
         overlay.setOnClickListener { setDim(false) }
 
@@ -135,7 +161,9 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) = restart()
 
     override fun onDestroy() {
+        destroyed = true
         stop()
+        nsdListener?.let { l -> runCatching { (getSystemService(NSD_SERVICE) as NsdManager).unregisterService(l) } }
         runCatching { server?.close() }
         runCatching { client?.close() }
         encoderThread.quitSafely()
@@ -346,32 +374,112 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Loopback only: reachable through the USB cable (adb forward), never from the network. */
+    /**
+     * Loopback (USB through `adb forward`) always; the whole local network too while Wi-Fi mode is on.
+     * Toggling Wi-Fi closes the socket, and this loop binds it again with the new address.
+     */
     private fun serve() {
-        try {
-            val ss = ServerSocket().apply {
-                reuseAddress = true
-                bind(InetSocketAddress(InetAddress.getLoopbackAddress(), PORT))
-            }
-            server = ss
-            while (true) {
-                val s = ss.accept().apply { tcpNoDelay = true }
-                client?.let { runCatching { it.close() } }
-                needKey = true
-                client = s
-                runOnUiThread {
-                    runCatching { encoder?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
-                    status()
+        while (!destroyed) {
+            try {
+                val ss = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(if (wifi) InetSocketAddress(PORT) else InetSocketAddress(InetAddress.getLoopbackAddress(), PORT))
                 }
+                server = ss
+                while (true) {
+                    val s = ss.accept()
+                    // Off the accept thread, so a slow network client can't hold up a USB one.
+                    thread(isDaemon = true, name = "admit") { admit(s) }
+                }
+            } catch (e: IOException) {
+                Log.i(TAG, "server socket closed", e)
             }
-        } catch (e: IOException) {
-            Log.i(TAG, "server stopped", e)
+            Thread.sleep(200)
         }
     }
 
+    private fun admit(s: Socket) {
+        try {
+            s.tcpNoDelay = true
+            if (!s.inetAddress.isLoopbackAddress) {
+                if (!wifi) return s.close()
+                synchronized(authLock) {
+                    s.soTimeout = 3000
+                    val got = ByteArray(6)
+                    DataInputStream(s.getInputStream()).readFully(got)
+                    val ok = String(got, Charsets.US_ASCII) == code
+                    s.getOutputStream().write(if (ok) 1 else 0)
+                    if (!ok) {
+                        s.close()
+                        Thread.sleep(2000)
+                        return
+                    }
+                    s.soTimeout = 0
+                }
+            }
+        } catch (e: IOException) {
+            runCatching { s.close() }
+            return
+        }
+        synchronized(this) {
+            client?.let { runCatching { it.close() } }
+            needKey = true
+            client = s
+        }
+        runOnUiThread {
+            runCatching { encoder?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
+            status()
+        }
+    }
+
+    private fun setWifi(on: Boolean) {
+        wifi = on
+        prefs.edit().putBoolean("wifi", on).apply()
+        runCatching { server?.close() } // serve() binds again on the new address
+        if (!on) client?.takeIf { !it.inetAddress.isLoopbackAddress }?.let { runCatching { it.close() } }
+        advertise()
+        status()
+    }
+
+    /** mDNS / DNS-SD, so receiver.py finds the phone without typing an IP address. */
+    private fun advertise() {
+        val nsd = getSystemService(NSD_SERVICE) as NsdManager
+        nsdListener?.let { runCatching { nsd.unregisterService(it) } }
+        nsdListener = null
+        if (!wifi) return
+        val listener = object : NsdManager.RegistrationListener {
+            override fun onServiceRegistered(info: NsdServiceInfo) {}
+            override fun onRegistrationFailed(info: NsdServiceInfo, error: Int) {
+                Log.w(TAG, "mDNS register failed $error")
+            }
+            override fun onServiceUnregistered(info: NsdServiceInfo) {}
+            override fun onUnregistrationFailed(info: NsdServiceInfo, error: Int) {}
+        }
+        val info = NsdServiceInfo().apply {
+            serviceName = "Phone Webcam (${Build.MODEL})"
+            serviceType = "_phonewebcam._tcp"
+            port = PORT
+        }
+        runCatching { nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener) }
+            .onSuccess { nsdListener = listener }
+    }
+
+    private fun wifiAddress(): String? = runCatching {
+        NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList() }
+            .firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress
+    }.getOrNull()
+
     private fun status() {
-        statusText.text = "${streamInfo ?: "Starting camera…"}\n" +
-            if (client != null) "● PC connected" else "Plug in USB and run receiver.py on the PC"
+        val c = client
+        val link = when {
+            c == null -> if (wifi) "Run receiver.py on the PC (USB or Wi-Fi)" else "Plug in USB and run receiver.py on the PC"
+            c.inetAddress.isLoopbackAddress -> "● PC connected by USB"
+            else -> "● PC connected by Wi-Fi"
+        }
+        val net = if (wifi) "\nWi-Fi: ${wifiAddress() ?: "not connected"} · code $code" else ""
+        statusText.text = "${streamInfo ?: "Starting camera…"}\n$link$net"
     }
 
     private fun setDim(on: Boolean) {

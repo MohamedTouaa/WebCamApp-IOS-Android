@@ -16,7 +16,9 @@ targets:
         CFBundleDisplayName: Phone Webcam
         CFBundleShortVersionString: "1.0"
         CFBundleVersion: "1"
-        NSCameraUsageDescription: The camera is streamed to your PC over the USB cable.
+        NSCameraUsageDescription: The camera is streamed to your PC over the USB cable or your Wi-Fi.
+        NSLocalNetworkUsageDescription: In Wi-Fi mode, your PC finds the phone on your home network.
+        NSBonjourServices: [_phonewebcam._tcp]
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         UIStatusBarHidden: true
