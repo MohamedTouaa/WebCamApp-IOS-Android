@@ -1,0 +1,8 @@
+android/.gradle/
+android/build/
+android/local.properties
+.idea/
+__pycache__/
+*.apk
+ios/build/
+ios/*.xcodeproj/

@@ -1,0 +1,39 @@
+# Builds an unsigned PhoneWebcam.ipa on a macOS runner. Sideload it with iLoader / SideStore,
+# which sign it with the installer's own Apple ID. Download it from the run's "Artifacts" section.
+name: iOS build
+
+on:
+  push:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build
+        working-directory: ios
+        run: |
+          xcodebuild -project PhoneWebcam.xcodeproj -scheme PhoneWebcam -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+
+      - name: Package IPA
+        working-directory: ios
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/PhoneWebcam.app Payload/
+          zip -qry PhoneWebcam.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhoneWebcam-ipa
+          path: ios/PhoneWebcam.ipa

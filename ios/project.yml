@@ -1,0 +1,33 @@
+# XcodeGen spec: CI turns this into PhoneWebcam.xcodeproj (no Mac needed to edit it).
+name: PhoneWebcam
+options:
+  bundleIdPrefix: com.haru
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  PhoneWebcam:
+    type: application
+    platform: iOS
+    sources: [PhoneWebcam]
+    scheme: {}
+    info:
+      path: PhoneWebcam/Info.plist
+      properties:
+        CFBundleDisplayName: Phone Webcam
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        NSCameraUsageDescription: The camera is streamed to your PC over the USB cable.
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UIStatusBarHidden: true
+        # Landscape lock keeps the sensor image upright without any rotation work (same as Android).
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationLandscapeRight]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.haru.phonewebcam
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        # Unsigned: iLoader / SideStore signs it with the installer's own Apple ID.
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
